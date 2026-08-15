@@ -6,11 +6,6 @@ Unitree G1 (23 DOF).
 - Project page: https://lac-humanoid.github.io/ (with an in-browser demo you can try without installing anything)
 - Paper: coming soon
 
-The released policy walks, tracks upper-body poses, and exhibits *commandable*
-linear and angular compliance: two keyboard-adjustable stiffness groups
-(3x linear, 2x angular) change how strongly the robot resists external forces
-and torques applied to its arms and torso. Drag the robot in the MuJoCo viewer
-and feel the difference between K=10 and K=500.
 
 ## Repository layout
 
