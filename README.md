@@ -4,7 +4,7 @@ MuJoCo sim2sim test stack and trained policy checkpoint for **LAC** on the
 Unitree G1 (23 DOF).
 
 - Project page: https://lac-humanoid.github.io/ (with an in-browser demo you can try without installing anything)
-- Paper: coming soon
+- Paper: https://arxiv.org/abs/2608.25405
 
 
 ## Repository layout
@@ -131,4 +131,14 @@ between similar poses. Fields: `upper_pose (100,11)`, `active_mask (100,11)`,
 
 ## Citation
 
-Citation information will be added when the paper is released.
+```bibtex
+@misc{liu2026lac,
+  title={LAC: Linear and Angular Compliance for Humanoid Whole-body Control},
+  author={Yang Liu and Zhongkai Gu and Wei Zhu and Mitsuhiro Hayashibe},
+  year={2026},
+  eprint={2608.25405},
+  archivePrefix={arXiv},
+  primaryClass={cs.RO},
+  url={https://arxiv.org/abs/2608.25405}
+}
+```
