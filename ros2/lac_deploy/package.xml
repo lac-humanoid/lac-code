@@ -3,7 +3,7 @@
 <package format="3">
   <name>lac_deploy</name>
   <version>1.0.0</version>
-  <description>LAC sim2sim deployment stack for the Unitree G1 (23 DOF).</description>
+  <description>LAC sim2sim deployment stack for the Unitree G1 (23 and 29 DOF).</description>
   <maintainer email="liuyang.tohoku@gmail.com">LAC Authors</maintainer>
   <license>MIT</license>
 

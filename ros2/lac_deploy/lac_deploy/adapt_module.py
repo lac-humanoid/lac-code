@@ -19,29 +19,20 @@ without re-checking):
   ``deinterleave_history`` inverts this to frame-major ``[B, T, frame_dim]``
   where frame 0 is the OLDEST and frame ``T-1`` is the NEWEST (current).
 
-  ``POLICY_FRAME_DIMS`` lists the 11 policy terms' per-frame dims in declaration
-  order (base_ang_vel, projected_gravity, command_lin_vel, command_ang_vel,
-  command_waist_yaw, command_base_height, ref_upper_dof_pos, joint_pos_rel,
-  joint_vel_rel, last_action, stiffness). ``last_action`` is already a term, so
-  each frame token already contains the previous action. The deployed policy
-  uses the 5-dim stiffness variant (95-dim frame, ``POLICY_FRAME_DIMS_95`` in
-  ``actor_critic.py``); the 6-dim tuple here is the module default consumed by
-  the actor-critic base class signatures.
+  ``dims`` lists the policy terms' per-frame sizes in declaration order; they
+  depend on the robot (``obs_builder.frame_dims(robot)``). ``last_action`` is
+  already a term, so each frame token already contains the previous action.
 """
 
 from __future__ import annotations
 
 import torch
 
-# 11 policy terms, per-frame dims, in declaration order. sum == 96.
-POLICY_FRAME_DIMS: tuple[int, ...] = (3, 3, 2, 1, 1, 1, 10, 23, 23, 23, 6)
-POLICY_FRAME_DIM: int = sum(POLICY_FRAME_DIMS)  # 96
-
 
 def deinterleave_history(
     flat: torch.Tensor,
     seq_len: int,
-    dims: tuple[int, ...] = POLICY_FRAME_DIMS,
+    dims: tuple[int, ...],
 ) -> torch.Tensor:
     """Term-major flat ``[B, T*sum(dims)]`` -> frame-major ``[B, T, sum(dims)]``.
 
@@ -64,7 +55,7 @@ def deinterleave_history(
 
 def interleave_history(
     frames: torch.Tensor,
-    dims: tuple[int, ...] = POLICY_FRAME_DIMS,
+    dims: tuple[int, ...],
 ) -> torch.Tensor:
     """Frame-major ``[B, T, sum(dims)]`` -> term-major flat ``[B, T*sum(dims)]``.
 

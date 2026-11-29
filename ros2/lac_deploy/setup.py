@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='LAC Authors',
     maintainer_email='liuyang.tohoku@gmail.com',
-    description='LAC sim2sim deployment stack for the Unitree G1 (23 DOF).',
+    description='LAC sim2sim deployment stack for the Unitree G1 (23 and 29 DOF).',
     license='MIT',
     entry_points={
         'console_scripts': [

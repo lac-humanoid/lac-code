@@ -6,18 +6,20 @@ For DEPLOYMENT only the student actor path is exercised —
 critic, priv normalizers) are NOT on the deploy compute path but are present
 in the checkpoint, so the strict load needs the right shapes:
 
-  * ``priv_obs`` normalizer (440-d): teacher-only privileged group.
-  * ``priv_critic_obs_normalizer`` (5-d): critic-only group; sized from the
-    ckpt, never read by the actor path.
+  * ``priv_obs`` normalizer: teacher-only privileged group.
+  * ``priv_critic_obs_normalizer``: critic-only group; sized from the ckpt,
+    never read by the actor path.
 ``make_act_fn`` returns ``act(policy_obs, policy_hist) -> action``.
 
-Obs dims are inferred from the ckpt normalizer / adapt_module buffers:
-  num_policy_obs        = policy_obs_normalizer._mean.shape[-1]          # 950
-  num_priv_obs          = priv_obs_normalizer._mean.shape[-1]            # 440
-  num_priv_critic_obs   = priv_critic_obs_normalizer._mean.shape[-1]     # 5 (0 if absent)
-  num_policy_hist_obs   = adapt_module.0.weight.shape[-1]                # 6080 (= 64*95)
+Obs dims are inferred from the ckpt normalizer / adapt_module buffers and checked
+against the robot specification:
+  num_policy_obs        = policy_obs_normalizer._mean.shape[-1]          # 10 x frame
+  num_priv_obs          = priv_obs_normalizer._mean.shape[-1]
+  num_priv_critic_obs   = priv_critic_obs_normalizer._mean.shape[-1]     # 0 if absent
+  num_policy_hist_obs   = adapt_module.0.weight.shape[-1]                # 64 x frame
 
-``policy_frame_dim`` is read from the policy cfg yaml (95 for the released model).
+The per-term frame sizes come from the robot (``obs_builder.frame_dims``); for the
+released G1 policies the frame is 95-d (23 DoF) and 119-d (29 DoF).
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ import torch
 import yaml
 
 from .actor_critic import ActorCriticTwoPhase
+from .obs_builder import frame_dims
+from .robot import load_robot
 
 
 def _infer_obs_dims(ckpt: dict) -> tuple[int, int, int, int]:
@@ -44,7 +48,7 @@ def _infer_obs_dims(ckpt: dict) -> tuple[int, int, int, int]:
         int(ac["priv_critic_obs_normalizer._mean"].shape[-1])
         if "priv_critic_obs_normalizer._mean" in ac else 0
     )
-    # mlp_hist adapter: first Linear input dim = subsampled policy_hist dim (64*95).
+    # mlp_hist adapter: first Linear input dim = subsampled policy_hist dim (64 x frame).
     num_policy_hist_obs = int(ac["adapt_module.0.weight"].shape[-1])
     return num_policy_obs, num_priv_obs, num_priv_critic_obs, num_policy_hist_obs
 
@@ -53,8 +57,14 @@ def load_policy(
     ckpt_path: str,
     train_cfg_path: str,
     device: str | torch.device = "cuda:0",
+    robot=None,
 ) -> tuple[ActorCriticTwoPhase, dict]:
-    """Instantiate ActorCriticTwoPhase + load checkpoint (strict)."""
+    """Instantiate ActorCriticTwoPhase + load checkpoint (strict).
+
+    ``robot``: robot specification or name; None = the robot selected by ``LAC_ROBOT``
+    (default ``g1_23dof``).
+    """
+    robot = load_robot(robot)
     # Historical training cfg yamls may contain !!python/tuple tags, which
     # yaml.safe_load rejects. The cfg is a trusted local artifact produced by
     # the training runner, so UnsafeLoader is fine here.
@@ -76,11 +86,34 @@ def load_policy(
             f"policy_loader expects adapt_type='mlp_hist', got {adapt_type!r}."
         )
 
+    # ---- the checkpoint, the cfg and the robot must agree ----
+    dims = frame_dims(robot)
+    frame = sum(dims)
+    action_dim = int(policy_cfg.get("action_dim", robot.num_joints))
+    adapt_seq_len = int(policy_cfg.get("adapt_seq_len", 64))
+    problems = []
+    if action_dim != robot.num_joints:
+        problems.append(f"{train_cfg_path}: action_dim {action_dim} != {robot.num_joints} joints")
+    if int(policy_cfg.get("policy_frame_dim", frame)) != frame:
+        problems.append(
+            f"{train_cfg_path}: policy_frame_dim {policy_cfg.get('policy_frame_dim')} != {frame}"
+        )
+    if num_policy_obs % frame != 0:
+        problems.append(f"{ckpt_path}: policy obs {num_policy_obs} is not a multiple of the {frame}-d frame")
+    if num_policy_hist_obs != adapt_seq_len * frame:
+        problems.append(
+            f"{ckpt_path}: policy_hist {num_policy_hist_obs} != adapt_seq_len {adapt_seq_len} x frame {frame}"
+        )
+    if problems:
+        raise RuntimeError(
+            f"policy files do not match robot {robot.name!r} (set LAC_ROBOT?):\n  " + "\n  ".join(problems)
+        )
+
     model = ActorCriticTwoPhase(
         num_policy_obs=num_policy_obs,
         num_priv_obs=num_priv_obs,
         num_priv_critic_obs=num_priv_critic_obs,
-        action_dim=policy_cfg.get("action_dim", 23),
+        action_dim=action_dim,
         actor_hidden_dims=policy_cfg.get("actor_hidden_dims"),
         critic_hidden_dims=policy_cfg.get("critic_hidden_dims"),
         encoder_hidden_dims=policy_cfg.get("encoder_hidden_dims"),
@@ -89,9 +122,9 @@ def load_policy(
         init_noise_std=policy_cfg.get("init_noise_std", 1.0),
         obs_normalization=policy_cfg.get("obs_normalization", True),
         adapt_type=adapt_type,
-        adapt_seq_len=policy_cfg.get("adapt_seq_len", 64),
+        adapt_seq_len=adapt_seq_len,
         num_policy_hist_obs=num_policy_hist_obs,
-        policy_frame_dim=policy_cfg.get("policy_frame_dim", 96),
+        policy_frame_dims=dims,
     ).to(device)
 
     model.load_state_dict(ckpt["actor_critic"], strict=True)
@@ -100,12 +133,15 @@ def load_policy(
         p.requires_grad_(False)
 
     info = {
+        "robot": robot.name,
         "num_policy_obs": num_policy_obs,
         "num_priv_obs": num_priv_obs,
         "num_priv_critic_obs": num_priv_critic_obs,
         "num_policy_hist_obs": num_policy_hist_obs,
-        "adapt_seq_len": policy_cfg.get("adapt_seq_len", 64),
-        "policy_frame_dim": policy_cfg.get("policy_frame_dim", 96),
+        "adapt_seq_len": adapt_seq_len,
+        "policy_frame_dim": frame,
+        "policy_history_length": num_policy_obs // frame,
+        "policy_hist_stride": int(policy_cfg.get("policy_hist_stride", 1)),
         "ckpt_path": os.path.abspath(ckpt_path),
         "ckpt_real_path": os.path.realpath(ckpt_path),
         "train_cfg_path": os.path.abspath(train_cfg_path),
@@ -117,9 +153,9 @@ def load_policy(
 
 @torch.inference_mode()
 def make_act_fn(model: ActorCriticTwoPhase, device: str | torch.device = "cuda:0"):
-    """Return ``act(policy_obs_1x950, policy_hist_1x6080) -> action_1x23`` (student path).
+    """Return ``act(policy_obs, policy_hist) -> action`` (student path).
 
-    ``policy_hist`` must ALREADY be the full 64-deep contiguous window (6080-d) —
+    ``policy_hist`` must ALREADY be the full 64-deep contiguous window —
     ``obs_builder`` emits it that way, mirroring the training runner's no-op
     passthrough before ``act_inference``.
     """

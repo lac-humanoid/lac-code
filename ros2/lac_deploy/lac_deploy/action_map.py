@@ -1,18 +1,16 @@
 """Action -> joint target translation + SDK packing for LAC.
 
-The policy outputs a 23-D action vector in JOINT_NAMES_23DOF order. To turn
+The policy outputs one action per joint in POLICY order (``robot.joint_names``). To turn
 that into a low-level joint position command:
 
-  1. q_target_23 = action_23 * ACTION_SCALE_23 + DEFAULT_JOINT_POS_23
-     (per-joint affine in JOINT_NAMES_23DOF order — matches
+  1. q_target = action * robot.action_scale + robot.default_joint_pos
+     (per-joint affine in POLICY order — matches
      ``JointPositionActionCfg(use_default_offset=True, preserve_order=True)``).
 
-  2. Optional safety: clamp q_target to soft joint limits.
-
-  3. Pack into the SDK 35-slot ``MotorCmd`` array using ``JOINT_23_TO_SDK``.
-     Slots 13/14/20/21 (waist roll/pitch + left wrist pitch/yaw for 29DOF SDK
-     truncated to 23DOF) and 27..34 (anything past the SDK end-of-arm) stay at
-     whatever the caller initialized them to — typically 0 with kp=kd=0.
+  2. Pack into the SDK 35-slot ``MotorCmd`` array using ``robot.sdk_index``.
+     Slots with no joint behind them (``lac_deploy.robot.inactive_sdk_slots``: on the 23-DoF G1
+     the waist roll/pitch and wrist pitch/yaw slots and 27..34; on the 29-DoF G1
+     29..34) stay at whatever the caller initialized them to — typically 0 with kp=kd=0.
 
 This module is **stateless** — no buffers, no torch device. Callers (inference
 node) own state and devices.
@@ -22,74 +20,66 @@ from __future__ import annotations
 
 import torch
 
-from .constants import (
-    ACTION_SCALE_23,
-    DEFAULT_JOINT_POS_23,
-    JOINT_23_TO_SDK,
-    NUM_JOINTS,
-)
 
-
-def make_scale_offset_tensors(device: str | torch.device = "cuda:0"):
-    """Build (scale, offset) tensors of shape (23,) on the given device.
+def make_scale_offset_tensors(robot, device: str | torch.device = "cuda:0"):
+    """Build (scale, offset) tensors of shape (num_joints,) on the given device.
 
     Cached creation is the caller's responsibility — typically build once in
     the inference node ``__init__`` and reuse every step.
     """
-    scale = torch.tensor(ACTION_SCALE_23, dtype=torch.float32, device=device)
-    offset = torch.tensor(DEFAULT_JOINT_POS_23, dtype=torch.float32, device=device)
+    scale = torch.tensor(robot.action_scale, dtype=torch.float32, device=device)
+    offset = torch.tensor(robot.default_joint_pos, dtype=torch.float32, device=device)
     return scale, offset
 
 
 def action_to_q_target(
-    action_23: torch.Tensor,
-    scale_23: torch.Tensor,
-    default_joint_pos_23: torch.Tensor,
+    action: torch.Tensor,
+    scale: torch.Tensor,
+    default_joint_pos: torch.Tensor,
 ) -> torch.Tensor:
-    """q_target = action * scale + default (all in JOINT_NAMES_23DOF order).
+    """q_target = action * scale + default (all in POLICY order).
 
     Args:
-      action_23: (23,) or (1, 23) raw policy output.
-      scale_23: (23,) per-joint scale tensor.
-      default_joint_pos_23: (23,) per-joint offset tensor.
+      action: (nj,) or (1, nj) raw policy output.
+      scale: (nj,) per-joint scale tensor.
+      default_joint_pos: (nj,) per-joint offset tensor.
 
     Returns:
-      q_target: same shape as ``action_23``, all in JOINT_NAMES_23DOF order.
+      q_target: same shape as ``action``, in POLICY order.
     """
-    assert action_23.shape[-1] == NUM_JOINTS, f"action last-dim {action_23.shape[-1]} != {NUM_JOINTS}"
-    return action_23 * scale_23 + default_joint_pos_23
+    assert action.shape[-1] == scale.shape[-1], f"action last-dim {action.shape[-1]} != {scale.shape[-1]}"
+    return action * scale + default_joint_pos
 
 
-def pack_q_target_to_sdk(q_target_23: torch.Tensor) -> dict[int, float]:
-    """Return ``{sdk_slot: q_value}`` for the 23 live SDK slots.
+def pack_q_target_to_sdk(q_target: torch.Tensor, sdk_index) -> dict[int, float]:
+    """Return ``{sdk_slot: q_value}`` for the live SDK slots.
 
     Args:
-      q_target_23: (23,) tensor in JOINT_NAMES_23DOF order. CPU or GPU, will be
-        materialized to python floats.
+      q_target: (nj,) tensor in POLICY order. CPU or GPU, will be materialized to python floats.
+      sdk_index: ``robot.sdk_index`` — the SDK slot of every joint, POLICY order.
 
     Returns:
-      Mapping from SDK slot index (0..26) to scalar q. The 4 inactive 23DOF
-      slots (13, 14, 20, 21) and any slot >= 27 are NOT in the dict — the
-      caller (e.g. ``unitree_relay`` / ``inference``) is responsible for
-      leaving those at zero (kp=kd=0 is set elsewhere).
+      Mapping from SDK slot index to scalar q. Slots without a joint are NOT in the dict —
+      the caller (e.g. ``relay`` / ``inference``) is responsible for leaving those at zero
+      (kp=kd=0 is set elsewhere).
     """
-    assert q_target_23.shape == (NUM_JOINTS,), f"expected (23,), got {tuple(q_target_23.shape)}"
-    q_cpu = q_target_23.detach().cpu()
-    return {sdk: float(q_cpu[i]) for i, sdk in enumerate(JOINT_23_TO_SDK)}
+    assert q_target.shape == (len(sdk_index),), f"expected ({len(sdk_index)},), got {tuple(q_target.shape)}"
+    q_cpu = q_target.detach().cpu()
+    return {sdk: float(q_cpu[i]) for i, sdk in enumerate(sdk_index)}
 
 
-def apply_q_target_to_motor_cmd(motor_cmd_array, q_target_23: torch.Tensor) -> None:
+def apply_q_target_to_motor_cmd(motor_cmd_array, q_target: torch.Tensor, sdk_index) -> None:
     """Mutate a 35-element ``motor_cmd`` array in place with q_target values.
 
     Args:
       motor_cmd_array: a ``LowCmd.motor_cmd`` field (length 35) where each
         element has a ``.q`` attribute. Mutated in place.
-      q_target_23: (23,) tensor in JOINT_NAMES_23DOF order.
+      q_target: (nj,) tensor in POLICY order.
+      sdk_index: ``robot.sdk_index``.
 
-    Only writes the 23 SDK slots that correspond to JOINT_NAMES_23DOF; leaves
-    slots 13/14/20/21 and 27..34 untouched. Caller is expected to have set
-    kp=kd=0 on those untouched slots.
+    Only writes the SDK slots that have a joint; the caller is expected to have set
+    kp=kd=0 on the untouched slots.
     """
-    packed = pack_q_target_to_sdk(q_target_23)
+    packed = pack_q_target_to_sdk(q_target, sdk_index)
     for sdk_slot, q in packed.items():
         motor_cmd_array[sdk_slot].q = q

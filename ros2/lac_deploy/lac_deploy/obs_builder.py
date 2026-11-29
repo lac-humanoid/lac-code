@@ -1,53 +1,57 @@
-"""Observation builder — policy (950-d) + policy_hist (6080-d).
+"""Observation builder: ``policy`` (newest 10 frames) and ``policy_hist`` (64 frames).
 
-The policy consumes 11 observation terms with a 95-dim per-frame layout
-(``stiffness`` is 5-dim: ``[K_lin_la, K_lin_ra, K_lin_to, K_ang_la, K_ang_ra]``).
+The policy consumes 11 observation terms per frame. Their sizes depend on the robot
+(``nj`` joints, ``nw`` waist joints, ``na`` arm joints, all from the robot specification):
+
+  term                 size    G1 23-DoF   G1 29-DoF
+  base_ang_vel           3         3           3
+  projected_gravity      3         3           3
+  command_lin_vel        2         2           2
+  command_ang_vel        1         1           1
+  command_waist         nw         1 (yaw)     3 (yaw, roll, pitch)
+  command_base_height    1         1           1
+  ref_upper_dof_pos     na        10          14    arm reference, robot.arm_joint_names order
+  joint_pos_rel         nj        23          29    ISAAC order, relative to the default pose
+  joint_vel_rel         nj        23          29    ISAAC order
+  last_action           nj        23          29    POLICY order (raw policy output)
+  stiffness              5         5           5    log of [K_lin_la, K_lin_ra, K_lin_to, K_ang_la, K_ang_ra]
+  frame                           95         119
+
 Two groups are emitted every step:
 
-  * ``policy`` (950-d) = newest 10 frames, term-major oldest-first.
-  * ``policy_hist`` (6080-d) = dense 64-deep CONTIGUOUS window @ 50 Hz (1.28 s),
-    the student adapter's input.
-  * log-transform on stiffness for BOTH groups — the single easiest footgun; a
-    checkpoint fed raw (non-log) stiffness is train/deploy mismatched.
-  * per-term CircularBuffer semantics: first push after reset fills all 64 slots.
+  * ``policy`` = newest 10 frames, term-major oldest-first (950-d / 1190-d).
+  * ``policy_hist`` = dense 64-deep CONTIGUOUS window @ 50 Hz (1.28 s), the student adapter's
+    input, same term-major layout (6080-d / 7616-d).
 
-**LAYOUT — policy_hist (6080-d, term-major, 64 contiguous frames):**
+Two easy mistakes this module guards against:
 
-  offset  size  term                (per-frame dim x 64 tokens)
-  ------  ----  ----
-       0   192  base_ang_vel        (3 x 64)
-     192   192  projected_gravity   (3 x 64)
-     384   128  command_lin_vel     (2 x 64)
-     512    64  command_ang_vel     (1 x 64)
-     576    64  command_waist_yaw   (1 x 64)
-     640    64  command_base_height (1 x 64)
-     704   640  ref_upper_dof_pos   (10 x 64)
-    1344  1472  joint_pos_rel       (23 x 64)
-    2816  1472  joint_vel_rel       (23 x 64)
-    4288  1472  last_action         (23 x 64)
-    5760   320  stiffness           (5 x 64, log)
+  * stiffness is log-transformed for BOTH groups; a checkpoint fed raw (non-log) stiffness is
+    train/deploy mismatched.
+  * per-term CircularBuffer semantics: the first push after a reset fills all 64 slots.
 
-The ``policy`` group uses the same term order with H=10 newest frames.
+Term-major layout of ``policy_hist`` (64 contiguous frames): term ``k`` occupies
+``64 * size_k`` consecutive entries, oldest frame first; terms follow the table order.
+The ``policy`` group uses the same order with the newest 10 frames.
 """
 
 from __future__ import annotations
 
 import torch
 
+from .robot import num_stiffness_cmd
 
 POLICY_HISTORY_LENGTH = 10          # actor policy group
 POLICY_HIST_RAW_LEN = 64            # long-history depth
 POLICY_HIST_STRIDE = 1              # contiguous, no subsample
 POLICY_HIST_SEL_LEN = POLICY_HIST_RAW_LEN // POLICY_HIST_STRIDE  # = 64 (adapt_seq_len)
 
-# Term declaration order — MUST match the training env's PolicyCfg / PolicyHistCfg
-# class bodies AND POLICY_FRAME_DIMS_95 in actor_critic.py.
+# Term declaration order — MUST match the training environment's policy observation groups.
 TERM_ORDER: tuple[str, ...] = (
     "base_ang_vel",
     "projected_gravity",
     "command_lin_vel",
     "command_ang_vel",
-    "command_waist_yaw",
+    "command_waist",
     "command_base_height",
     "ref_upper_dof_pos",
     "joint_pos_rel",
@@ -56,61 +60,77 @@ TERM_ORDER: tuple[str, ...] = (
     "stiffness",
 )
 
-TERM_DIM: dict[str, int] = {
-    "base_ang_vel": 3,
-    "projected_gravity": 3,
-    "command_lin_vel": 2,
-    "command_ang_vel": 1,
-    "command_waist_yaw": 1,
-    "command_base_height": 1,
-    "ref_upper_dof_pos": 10,
-    "joint_pos_rel": 23,
-    "joint_vel_rel": 23,
-    "last_action": 23,
-    "stiffness": 5,  # torso-angular stiffness channel does not exist (dead in training)
-}
 
-POLICY_FRAME_DIM = sum(TERM_DIM[n] for n in TERM_ORDER)  # 95
-
-# ---- policy (950D) term-major segment offsets (newest H=10 frames) ----
-SEGMENT: dict[str, tuple[int, int]] = {}
-_off = 0
-for _name in TERM_ORDER:
-    _sz = TERM_DIM[_name] * POLICY_HISTORY_LENGTH
-    SEGMENT[_name] = (_off, _off + _sz)
-    _off += _sz
-TOTAL_OBS_DIM = _off  # 950
-assert TOTAL_OBS_DIM == 950, f"policy obs dim {TOTAL_OBS_DIM} != 950"
-
-# ---- policy_hist (6080D) term-major segment offsets (64 contiguous frames) ----
-HIST_SEGMENT: dict[str, tuple[int, int]] = {}
-_hoff = 0
-for _name in TERM_ORDER:
-    _sz = TERM_DIM[_name] * POLICY_HIST_SEL_LEN
-    HIST_SEGMENT[_name] = (_hoff, _hoff + _sz)
-    _hoff += _sz
-TOTAL_HIST_DIM = _hoff  # 6080
-assert TOTAL_HIST_DIM == 6080, f"policy_hist dim {TOTAL_HIST_DIM} != 6080"
+def term_dims(robot) -> dict[str, int]:
+    """Per-frame size of every policy term for ``robot``."""
+    nj = robot.num_joints
+    dims = {
+        "base_ang_vel": 3,
+        "projected_gravity": 3,
+        "command_lin_vel": 2,
+        "command_ang_vel": 1,
+        "command_waist": robot.num_waist_cmd,
+        "command_base_height": 1,
+        "ref_upper_dof_pos": robot.num_arm_ref,
+        "joint_pos_rel": nj,
+        "joint_vel_rel": nj,
+        "last_action": nj,
+        "stiffness": num_stiffness_cmd(),
+    }
+    frame = sum(dims.values())
+    if frame != robot.policy_frame_dim:
+        raise ValueError(
+            f"{robot.name}: observation terms sum to {frame}, robot spec says {robot.policy_frame_dim}"
+        )
+    return dims
 
 
-def newest_slice(term_name: str) -> tuple[int, int]:
-    """(start, end) in the flat 950D policy obs holding the NEWEST frame of a term."""
-    seg_start, seg_end = SEGMENT[term_name]
-    return (seg_end - TERM_DIM[term_name], seg_end)
+def frame_dims(robot) -> tuple[int, ...]:
+    """Per-frame term sizes in TERM_ORDER (what ``deinterleave_history`` needs)."""
+    dims = term_dims(robot)
+    return tuple(dims[n] for n in TERM_ORDER)
+
+
+class ObsLayout:
+    """Offsets of every term in the flat ``policy`` and ``policy_hist`` vectors."""
+
+    def __init__(self, robot, policy_history_length: int = POLICY_HISTORY_LENGTH,
+                 hist_len: int = POLICY_HIST_SEL_LEN):
+        self.term_dim = term_dims(robot)
+        self.frame_dim = sum(self.term_dim.values())
+        self.policy_history_length = int(policy_history_length)
+        self.hist_len = int(hist_len)
+        self.segment = self._offsets(self.policy_history_length)
+        self.hist_segment = self._offsets(self.hist_len)
+        self.policy_dim = self.frame_dim * self.policy_history_length
+        self.hist_dim = self.frame_dim * self.hist_len
+
+    def _offsets(self, frames: int) -> dict[str, tuple[int, int]]:
+        out, off = {}, 0
+        for name in TERM_ORDER:
+            size = self.term_dim[name] * frames
+            out[name] = (off, off + size)
+            off += size
+        return out
+
+    def newest_slice(self, term_name: str) -> tuple[int, int]:
+        """(start, end) in the flat policy obs holding the NEWEST frame of a term."""
+        _, seg_end = self.segment[term_name]
+        return (seg_end - self.term_dim[term_name], seg_end)
 
 
 class ObsBuilder:
-    """Single 64-deep per-term history -> (policy 950D, policy_hist 6080D).
+    """Single 64-deep per-term history -> (policy, policy_hist).
 
-    ``build_and_push`` takes RAW (linear-scale) stiffness and applies ``log``
-    internally, so the inference node keeps passing the same raw stiffness command
-    it always has.
+    ``build_and_push`` takes RAW (linear-scale) stiffness and applies ``log`` internally, so
+    the inference node keeps passing the same raw stiffness command it always has.
     """
 
     def __init__(
         self,
-        default_joint_pos_art: torch.Tensor,  # (23,) ARTICULATION order
+        robot,
         device: str | torch.device = "cuda:0",
+        default_joint_pos_isaac: torch.Tensor | None = None,  # (nj,) ISAAC order; None = robot default pose
         raw_len: int = POLICY_HIST_RAW_LEN,
         policy_history_length: int = POLICY_HISTORY_LENGTH,
         stride: int = POLICY_HIST_STRIDE,
@@ -121,7 +141,12 @@ class ObsBuilder:
         self.stride = int(stride)
         assert self.raw_len % self.stride == 0
         self.sel_len = self.raw_len // self.stride  # 64
-        self.default_joint_pos_art = default_joint_pos_art.to(self.device).reshape(23)
+        self.layout = ObsLayout(robot, self.H_policy, self.sel_len)
+        self.term_dim = self.layout.term_dim
+        self.num_joints = robot.num_joints
+        if default_joint_pos_isaac is None:
+            default_joint_pos_isaac = torch.tensor(robot.default_joint_pos_isaac, dtype=torch.float32)
+        self.default_joint_pos_isaac = default_joint_pos_isaac.to(self.device).reshape(self.num_joints)
         # Per-term buffer: dict[name -> (raw_len, term_dim) tensor or None until first push].
         self._buffers: dict[str, torch.Tensor | None] = {n: None for n in TERM_ORDER}
 
@@ -131,7 +156,7 @@ class ObsBuilder:
             self._buffers[n] = None
 
     def _push_term(self, name: str, value: torch.Tensor) -> None:
-        expected_dim = TERM_DIM[name]
+        expected_dim = self.term_dim[name]
         assert value.shape == (expected_dim,), \
             f"term {name} expected ({expected_dim},), got {tuple(value.shape)}"
         value = value.to(self.device)
@@ -151,31 +176,32 @@ class ObsBuilder:
         projected_gravity: torch.Tensor,    # (3,)
         cmd_lin_vel: torch.Tensor,          # (2,)
         cmd_ang_vel_yaw: torch.Tensor,      # (1,)
-        cmd_waist_yaw: torch.Tensor,        # (1,)
+        cmd_waist: torch.Tensor,            # (nw,) robot.waist_joint_names order
         cmd_base_height: torch.Tensor,      # (1,)
-        ref_arm_joints: torch.Tensor,       # (10,) JOINT_NAMES_23DOF[13:23] order
-        dof_pos: torch.Tensor,              # (23,) ARTICULATION order
-        dof_vel: torch.Tensor,              # (23,) ARTICULATION order
-        last_action: torch.Tensor,          # (23,) JOINT_NAMES_23DOF order
+        ref_arm_joints: torch.Tensor,       # (na,) robot.arm_joint_names order
+        dof_pos: torch.Tensor,              # (nj,) ISAAC order
+        dof_vel: torch.Tensor,              # (nj,) ISAAC order
+        last_action: torch.Tensor,          # (nj,) POLICY order
         stiffness: torch.Tensor,            # (5,) RAW [K_lin_la, K_lin_ra, K_lin_to, K_ang_la, K_ang_ra]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Push every term; return (policy (1,950), policy_hist (1,6080))."""
-        joint_pos_rel = dof_pos.to(self.device).reshape(23) - self.default_joint_pos_art
-        joint_vel_rel = dof_vel.to(self.device).reshape(23)
+        """Push every term; return (policy (1, 10*frame), policy_hist (1, 64*frame))."""
+        nj = self.num_joints
+        joint_pos_rel = dof_pos.to(self.device).reshape(nj) - self.default_joint_pos_isaac
+        joint_vel_rel = dof_vel.to(self.device).reshape(nj)
         # log-transform stiffness, matching the training-time observation term.
-        stiffness_log = torch.log(stiffness.to(self.device).reshape(5).clamp_min(1e-6))
+        stiffness_log = torch.log(stiffness.to(self.device).reshape(self.term_dim["stiffness"]).clamp_min(1e-6))
 
         terms = {
             "base_ang_vel": base_ang_vel.reshape(3),
             "projected_gravity": projected_gravity.reshape(3),
             "command_lin_vel": cmd_lin_vel.reshape(2),
             "command_ang_vel": cmd_ang_vel_yaw.reshape(1),
-            "command_waist_yaw": cmd_waist_yaw.reshape(1),
+            "command_waist": cmd_waist.reshape(self.term_dim["command_waist"]),
             "command_base_height": cmd_base_height.reshape(1),
-            "ref_upper_dof_pos": ref_arm_joints.reshape(10),
+            "ref_upper_dof_pos": ref_arm_joints.reshape(self.term_dim["ref_upper_dof_pos"]),
             "joint_pos_rel": joint_pos_rel,
             "joint_vel_rel": joint_vel_rel,
-            "last_action": last_action.reshape(23),
+            "last_action": last_action.reshape(nj),
             "stiffness": stiffness_log,
         }
         for name in TERM_ORDER:
@@ -187,16 +213,16 @@ class ObsBuilder:
                 return buf[self.stride - 1::self.stride].reshape(-1)
             return buf[-count:].reshape(-1)  # policy: newest `count` frames, oldest-first
 
-        # policy (950): newest H_policy frames, term-major oldest-first.
+        # policy: newest H_policy frames, term-major oldest-first.
         policy_obs = torch.cat(
             [_emit(name, self.H_policy, subsample=False) for name in TERM_ORDER]
-        ).unsqueeze(0)  # (1, 950)
+        ).unsqueeze(0)  # (1, 10*frame)
 
-        # policy_hist (6080): contiguous 64-deep window, term-major — matches the runner's
-        # stride=1 no-op passthrough before act_inference.
+        # policy_hist: contiguous 64-deep window, term-major — matches the runner's stride=1
+        # no-op passthrough before act_inference.
         policy_hist = torch.cat(
             [_emit(name, self.sel_len, subsample=True) for name in TERM_ORDER]
-        ).unsqueeze(0)  # (1, 6080)
+        ).unsqueeze(0)  # (1, 64*frame)
 
         return policy_obs, policy_hist
 
