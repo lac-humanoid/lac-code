@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lac_training"
+version = "0.1.0"
+description = "Isaac Lab task and three-phase teacher-student PPO of LAC"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT AND BSD-3-Clause" }
+# Isaac Sim and Isaac Lab (v2.3.0) are installed separately; see README.md.
+dependencies = [
+    "lac_robots",
+    "rsl-rl-lib==3.0.1",
+    # rsl-rl-lib does not bound tensordict, and the Isaac Lab installer therefore pulls in the
+    # newest release, which needs a newer PyTorch than the 2.7 that Isaac Sim 5.1 requires.
+    "tensordict==0.9.0",
+    "pyyaml",
+]
+
+[tool.setuptools.packages.find]
+include = ["lac_training*"]

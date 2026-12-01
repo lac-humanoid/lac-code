@@ -158,7 +158,8 @@ check("post-reset: all 64 hist frames identical (channel base_ang_vel==7)",
 print("\n[3/3] ckpt load (strict) + default-pose forward")
 ckpt = checkpoint_path(ROBOT)
 cfg = policy_cfg_path(ROBOT)
-if not os.path.isfile(ckpt):
+skipped = not os.path.isfile(ckpt)
+if skipped:
     print(f"  [SKIP] ckpt not found ({ckpt}); layout checks above still valid.")
 else:
     from lac_deploy.policy_loader import load_policy, make_act_fn
@@ -190,5 +191,5 @@ else:
     print(f"  default-pose action abs_max={a.abs().max().item():.4f}  "
           f"mean={a.mean().item():+.4f}  (fingerprint)")
 
-print("\n" + ("ALL PASS" if ok else "SOME FAILED"))
+print("\n" + ("SOME FAILED" if not ok else "PASS, but check 3 was skipped: no checkpoint" if skipped else "ALL PASS"))
 sys.exit(0 if ok else 1)

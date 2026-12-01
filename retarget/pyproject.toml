@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lac_retarget"
+version = "0.1.0"
+description = "LAC retargeting extensions on top of holosoma (OMOMO with objects, InterX with two robots)"
+requires-python = ">=3.10"
+license = { text = "MIT AND Apache-2.0" }
+# holosoma_retargeting itself is installed from a holosoma checkout (see README.md).
+dependencies = ["lac_robots"]
+
+[tool.setuptools.packages.find]
+include = ["lac_retarget*"]

@@ -1,33 +1,38 @@
 # LAC — Linear and Angular Compliance for Humanoid Whole-body Control
 
-MuJoCo sim2sim test stack and trained policies for **LAC** on two variants of the Unitree G1:
-23 DoF and 29 DoF.
+**Code and trained policies of LAC** for two variants of the Unitree G1, 23 DoF and 29 DoF:
+motion retargeting, data generation, training, and a MuJoCo sim2sim test.
 
 - Project page: https://lac-humanoid.github.io/ (with an in-browser demo you can try without installing anything)
 - Paper: https://arxiv.org/abs/2608.25405
 
 The 23-DoF policy is the one evaluated in the paper. The 29-DoF policy was trained with the same
-pipeline and has been validated in simulation only. The retargeting, data-generation and training
-code will be released later.
+pipeline and has been validated in simulation only.
+
+To try the policies, follow [Installation](#installation) and [Running](#running-4-terminals--xbox-gamepad).
+To train your own, see [Training pipeline](#training-pipeline).
+
+If you find this repository helpful, please give us a ⭐.
 
 
 ## Installation
 
-Tested on Ubuntu 22.04 with a conda environment built by
+This environment runs the policies. Tested on Ubuntu 22.04 with a conda environment built by
 [RoboStack](https://robostack.github.io/) (ROS 2 Humble without a system ROS install).
 
 ```bash
 # 1. conda env: ROS 2 Humble via RoboStack + tools
-conda create -n lac -c conda-forge -c robostack-humble ros-humble-desktop -y
+conda create -n lac --override-channels -c conda-forge -c robostack-humble python=3.12 \
+    ros-humble-desktop ros-dev-tools ros-humble-rosidl-generator-dds-idl
 conda activate lac
-conda config --env --add channels robostack-humble
-conda install -c conda-forge ros-dev-tools ros-humble-rosidl-generator-dds-idl -y
 
 # 2. Python dependencies
-pip install mujoco pygame torch numpy pyyaml
+pip install mujoco==3.8.1 pygame torch numpy pyyaml
 
 # 3. Unitree SDK (Python): used by the simulator bridge, also provides the CRC kernel
-pip install git+https://github.com/unitreerobotics/unitree_sdk2_python.git
+git clone https://github.com/unitreerobotics/unitree_sdk2_python
+export CYCLONEDDS_HOME=$CONDA_PREFIX    # for its dependency cyclonedds, which is compiled here
+pip install -e unitree_sdk2_python
 
 # 4. Unitree ROS 2 messages (unitree_hg): build once
 git clone https://github.com/unitreerobotics/unitree_ros2
@@ -46,10 +51,20 @@ python tests/smoke.py --robot g1_29dof    # expect ALL PASS
 ```
 
 
+## Training pipeline
+
+| Step | Directory | From → to |
+|---|---|---|
+| 1. Retargeting | [retarget/](retarget/README.md) | human motion (OMOMO, Inter-X) → robot motion |
+| 2. Contact libraries | [contact_library/](contact_library/README.md) | robot motion → upper-body poses with their contact points |
+| 3. Data generation | [datagen/](datagen/README.md) | contacts → trajectories with external forces or couples and the compliant response |
+| 4. Training | [training/](training/README.md) | trajectories → policy (Isaac Lab) |
+| 5. Export | [training/](training/README.md#looking-at-a-policy-and-exporting-it) | training checkpoint → `checkpoints/`, `config/` |
+
+
 ## Running (4 terminals + Xbox gamepad)
 
-Every terminal starts with this environment. The simulator and the nodes talk over CycloneDDS,
-domain 0, on the loopback interface:
+Every terminal starts with this environment:
 
 ```bash
 conda activate lac
@@ -101,6 +116,10 @@ Controls, safety features, options and the motion-library format:
 - `sim/` (from [unitree_mujoco](https://github.com/unitreerobotics/unitree_mujoco), changes in
   [sim/README.md](sim/README.md)) and `robots/models/` (Unitree G1 description files):
   BSD 3-Clause, © Unitree Robotics.
+- `retarget/` contains code derived from [holosoma](https://github.com/amazon-far/holosoma)
+  ([Apache-2.0](retarget/LICENSE-holosoma)), `training/` code derived from
+  [Isaac Lab](https://github.com/isaac-sim/IsaacLab) ([BSD 3-Clause](training/LICENSE-isaaclab)).
+  The files concerned keep their copyright headers.
 
 
 ## Acknowledgments

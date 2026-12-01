@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lac_contact"
+version = "0.1.0"
+description = "Contact libraries for LAC: contacts extracted from retargeted human motion"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = ["numpy", "mujoco", "trimesh", "rtree", "scipy", "lac_robots"]
+
+[tool.setuptools.packages.find]
+include = ["lac_contact*"]

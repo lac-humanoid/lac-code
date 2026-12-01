@@ -1,0 +1,384 @@
+diff --git a/src/holosoma_retargeting/holosoma_retargeting/config_types/data_type.py b/src/holosoma_retargeting/holosoma_retargeting/config_types/data_type.py
+index 7476404..c7b3872 100644
+--- a/src/holosoma_retargeting/holosoma_retargeting/config_types/data_type.py
++++ b/src/holosoma_retargeting/holosoma_retargeting/config_types/data_type.py
+@@ -226,6 +226,30 @@ JOINTS_MAPPINGS = {
+         "L_Wrist": "left_rubber_hand_link",
+         "R_Wrist": "right_rubber_hand_link",
+     },
++    ("smplh", "g1_23dof"): {
++        # 23DOF differences vs 29DOF (see models/g1/g1_23dof.xml):
++        #   - no pelvis_contour_link sub-body  -> use "pelvis" itself
++        #   - no separate wrist_pitch/yaw      -> wrist_roll body IS the hand
++        #   - foot contact spheres ADDED to our 23DOF MJCF (mirroring 29DOF's
++        #     ankle_roll_sphere_{1..5}_link) so we can use the same Ankle/Toe targets
++        #     as 29DOF. Without these, the foot has rotational ambiguity and the IK
++        #     twists the legs.
++        "Pelvis": "pelvis",
++        "L_Hip": "left_hip_pitch_link",
++        "R_Hip": "right_hip_pitch_link",
++        "L_Knee": "left_knee_link",
++        "R_Knee": "right_knee_link",
++        "L_Shoulder": "left_shoulder_roll_link",
++        "R_Shoulder": "right_shoulder_roll_link",
++        "L_Elbow": "left_elbow_link",
++        "R_Elbow": "right_elbow_link",
++        "L_Ankle": "left_ankle_pitch_link",
++        "R_Ankle": "right_ankle_pitch_link",
++        "L_Toe": "left_ankle_roll_sphere_5_link",
++        "R_Toe": "right_ankle_roll_sphere_5_link",
++        "L_Wrist": "left_wrist_roll_rubber_hand",
++        "R_Wrist": "right_wrist_roll_rubber_hand",
++    },
+     ("smplh", "t1"): {
+         "Pelvis": "Trunk",
+         "L_Hip": "Hip_Pitch_Left",
+@@ -260,6 +284,25 @@ JOINTS_MAPPINGS = {
+         "L_Wrist": "left_rubber_hand_link",
+         "R_Wrist": "right_rubber_hand_link",
+     },
++    ("smplx", "g1_23dof"): {
++        # Mirrors ("smplh", "g1_23dof") but uses SMPL-X foot joint names
++        # (L_Foot/R_Foot instead of L_Toe/R_Toe — see FOOT_JOINTS table below).
++        "Pelvis": "pelvis",
++        "L_Hip": "left_hip_pitch_link",
++        "R_Hip": "right_hip_pitch_link",
++        "L_Knee": "left_knee_link",
++        "R_Knee": "right_knee_link",
++        "L_Shoulder": "left_shoulder_roll_link",
++        "R_Shoulder": "right_shoulder_roll_link",
++        "L_Elbow": "left_elbow_link",
++        "R_Elbow": "right_elbow_link",
++        "L_Ankle": "left_ankle_pitch_link",
++        "R_Ankle": "right_ankle_pitch_link",
++        "L_Foot": "left_ankle_roll_sphere_5_link",
++        "R_Foot": "right_ankle_roll_sphere_5_link",
++        "L_Wrist": "left_wrist_roll_rubber_hand",
++        "R_Wrist": "right_wrist_roll_rubber_hand",
++    },
+     ("mocap", "g1"): {
+         "Spine1": "pelvis_contour_link",
+         "LeftUpLeg": "left_hip_pitch_link",
+diff --git a/src/holosoma_retargeting/holosoma_retargeting/config_types/robot.py b/src/holosoma_retargeting/holosoma_retargeting/config_types/robot.py
+index e4c1393..2bb2421 100644
+--- a/src/holosoma_retargeting/holosoma_retargeting/config_types/robot.py
++++ b/src/holosoma_retargeting/holosoma_retargeting/config_types/robot.py
+@@ -2,11 +2,18 @@
+ 
+ from __future__ import annotations
+ 
++import re
+ from dataclasses import dataclass, field
+ from typing import Mapping, TypedDict
+ 
+ import numpy as np
+ 
++# Robot types whose name already encodes the dof count (e.g. "g1_23dof"). For these,
++# the canonical name is the robot_type itself, and the URDF path is models/<base>/<robot_type>.urdf
++# where <base> is the prefix before "_NNdof" (so "g1_23dof" shares the "g1" model directory
++# with the 29-DoF G1 — both 29- and 23-DoF reuse the same mesh assets).
++_ROBOT_TYPE_DOF_SUFFIX_RE = re.compile(r"^(\w+?)_\d+dof$")
++
+ 
+ # Default values per robot type
+ class RobotDefaults(TypedDict):
+@@ -17,6 +24,7 @@ class RobotDefaults(TypedDict):
+ 
+ _ROBOT_DEFAULTS: dict[str, RobotDefaults] = {
+     "g1": {"robot_dof": 29, "robot_height": 1.32, "object_name": "ground"},
++    "g1_23dof": {"robot_dof": 23, "robot_height": 1.32, "object_name": "ground"},
+     "t1": {"robot_dof": 23, "robot_height": 1.2, "object_name": "ground"},
+ }
+ 
+@@ -107,9 +115,15 @@ class RobotConfig:
+     )
+ 
+     def _robot_name(self) -> str:
+-        """Get robot name - use override if provided, else compute from robot_type and DOF."""
++        """Get robot name - use override if provided, else compute from robot_type and DOF.
++
++        For robot_types that already encode dof (e.g. "g1_23dof"), return as-is to avoid
++        producing names like "g1_23dof_23dof".
++        """
+         if self.robot_name is not None:
+             return self.robot_name
++        if _ROBOT_TYPE_DOF_SUFFIX_RE.match(self.robot_type):
++            return self.robot_type
+         return f"{self.robot_type}_{self.ROBOT_DOF}dof"
+ 
+     ROBOT_NAME = property(
+@@ -118,9 +132,16 @@ class RobotConfig:
+     )
+ 
+     def _robot_urdf_file(self) -> str:
+-        """Get robot URDF file path."""
++        """Get robot URDF file path.
++
++        For robot_types like "g1_23dof", look under the parent prefix folder
++        (models/g1/g1_23dof.urdf) so 23DoF and 29DoF share the "g1" mesh assets.
++        """
+         if self.robot_urdf_file is not None:
+             return self.robot_urdf_file
++        m = _ROBOT_TYPE_DOF_SUFFIX_RE.match(self.robot_type)
++        if m:
++            return f"models/{m.group(1)}/{self.robot_type}.urdf"
+         return f"models/{self.robot_type}/{self.robot_type}_{self.ROBOT_DOF}dof.urdf"
+ 
+     ROBOT_URDF_FILE = property(_robot_urdf_file, doc="Get robot URDF file path.")
+@@ -141,6 +162,21 @@ class RobotConfig:
+                 "left_ankle_roll_sphere_4_link",
+                 "right_ankle_roll_sphere_4_link",
+             ]
++        if self.robot_type == "g1_23dof":
++            # We added 4 corner spheres + 1 toe sphere per foot to models/g1/g1_23dof.xml
++            # (mirroring the 29-DoF MJCF). Pin the 4 corners per foot to lock both
++            # foot translation AND orientation (1 link per foot leaves rotational
++            # ambiguity which causes the IK to twist the foot).
++            return [
++                "left_ankle_roll_sphere_1_link",
++                "right_ankle_roll_sphere_1_link",
++                "left_ankle_roll_sphere_2_link",
++                "right_ankle_roll_sphere_2_link",
++                "left_ankle_roll_sphere_3_link",
++                "right_ankle_roll_sphere_3_link",
++                "left_ankle_roll_sphere_4_link",
++                "right_ankle_roll_sphere_4_link",
++            ]
+         if self.robot_type == "t1":
+             return [
+                 "left_foot_sphere_1_link",
+@@ -182,6 +218,12 @@ class RobotConfig:
+                 }
+             )
+ 
++        # 23DOF: only quaternion bounds; all joint limits inherited from MJCF.
++        # Joint qpos indices (with floating base offset 7):
++        #   19=waist_yaw, 20-23=L shoulder pitch/roll/yaw + L elbow, 24=L wrist_roll,
++        #   25-28=R shoulder pitch/roll/yaw + R elbow, 29=R wrist_roll
++        # No additional overrides for now.
++
+         return base
+ 
+     MANUAL_LB = property(_manual_lb, doc="Get manual lower bounds.")
+@@ -208,6 +250,8 @@ class RobotConfig:
+                 }
+             )
+ 
++        # 23DOF: see _manual_lb comment for joint index map. No overrides for now.
++
+         return base
+ 
+     MANUAL_UB = property(_manual_ub, doc="Get manual upper bounds.")
+@@ -219,6 +263,8 @@ class RobotConfig:
+ 
+         if self.robot_type == "g1":
+             return {"19": 0.2, "20": 0.2}  # waist yaw, waist roll
++        if self.robot_type == "g1_23dof":
++            return {"19": 0.2}  # waist yaw only (23DOF has no waist roll/pitch)
+         return {}
+ 
+     MANUAL_COST = property(_manual_cost, doc="Get manual cost weights.")
+@@ -230,6 +276,11 @@ class RobotConfig:
+ 
+         if self.robot_type == "g1":
+             return np.arange(19)
++        if self.robot_type == "g1_23dof":
++            # 23DOF joint indices: 0-11=12 legs, 12=waist_yaw, 13-16=L shoulder/elbow,
++            # 17=L wrist_roll, 18-21=R shoulder/elbow, 22=R wrist_roll.
++            # Track legs + waist + L arm without wrist (mirror of 29DOF arange(19) intent).
++            return np.arange(17)
+         if self.robot_type == "t1":
+             return np.concatenate([np.arange(7), np.arange(11, 23)])
+         # Default: return empty array if robot type not defined (nominal tracking not used)
+diff --git a/src/holosoma_retargeting/holosoma_retargeting/config_types/task.py b/src/holosoma_retargeting/holosoma_retargeting/config_types/task.py
+index e966f47..2f5035c 100644
+--- a/src/holosoma_retargeting/holosoma_retargeting/config_types/task.py
++++ b/src/holosoma_retargeting/holosoma_retargeting/config_types/task.py
+@@ -37,3 +37,8 @@ class TaskConfig:
+     # Object directory (for climbing tasks)
+     # Auto-determined from data_path / task_name if None
+     object_dir: Path | None = None
++
++    # Optional suffix appended to scene XML name for object_interaction.
++    # Default empty -> g1_23dof_w_<obj>.xml (current single-hull pipeline).
++    # Set to e.g. "decomp" -> g1_23dof_w_<obj>_decomp.xml (parallel multi-hull pipeline).
++    scene_xml_suffix: str = ""
+diff --git a/src/holosoma_retargeting/holosoma_retargeting/examples/robot_retarget.py b/src/holosoma_retargeting/holosoma_retargeting/examples/robot_retarget.py
+index a9eb3ec..9ef7fa9 100644
+--- a/src/holosoma_retargeting/holosoma_retargeting/examples/robot_retarget.py
++++ b/src/holosoma_retargeting/holosoma_retargeting/examples/robot_retarget.py
+@@ -119,6 +119,10 @@ def create_task_constants(
+         task_constants.OBJECT_URDF_FILE = f"models/{obj_name}/{obj_name}.urdf"
+         task_constants.OBJECT_MESH_FILE = f"models/{obj_name}/{obj_name}.obj"
+         task_constants.OBJECT_URDF_TEMPLATE = f"models/templates/{obj_name}.urdf.jinja"
++        # Optional scene-XML suffix for parallel pipelines (e.g. "decomp" for the
++        # convex-decomposition pipeline). The retargeter reads this attribute when
++        # building the per-object scene XML path.
++        task_constants.SCENE_XML_SUFFIX = task_config.scene_xml_suffix
+     elif task_type == "climbing":
+         obj_name = task_config.object_name or "multi_boxes"
+         task_constants.OBJECT_NAME = obj_name
+diff --git a/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py b/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py
+index a5ed66e..55f63e0 100644
+--- a/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py
++++ b/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py
+@@ -88,6 +88,10 @@ class InteractionMeshRetargeter:
+         self.object_model_path = object_urdf_path
+         self.object_name = task_constants.OBJECT_NAME
+         self.collision_detection_threshold = collision_detection_threshold
++        # Per-frame robot-object contact log, read by LAC's contact-library extraction (lac_contact).
++        # Each entry is a list of dicts (one per accepted contact pair on that frame).
++        # Reset at the start of each retarget_motion call so re-use of the retargeter is safe.
++        self._contact_log: list = []
+         self.activate_foot_sticking = activate_foot_sticking
+         self.activate_obj_non_penetration = activate_obj_non_penetration
+         self.activate_joint_limits = activate_joint_limits
+@@ -120,7 +124,14 @@ class InteractionMeshRetargeter:
+         elif self.object_name == "multi_boxes":
+             robot_xml_path = self.task_constants.SCENE_XML_FILE
+         else:
+-            robot_xml_path = self.robot_model_path.replace(".urdf", "_w_" + self.object_name + ".xml")
++            # Optional suffix lets a parallel pipeline (e.g. CoACD convex-decomp)
++            # point at a side-by-side scene XML without conflicting with the
++            # single-hull default (suffix == "" -> existing behaviour).
++            suffix = getattr(self.task_constants, "SCENE_XML_SUFFIX", "")
++            suffix_str = f"_{suffix}" if suffix else ""
++            robot_xml_path = self.robot_model_path.replace(
++                ".urdf", f"_w_{self.object_name}{suffix_str}.xml"
++            )
+ 
+         self.robot_model = mujoco.MjModel.from_xml_path(robot_xml_path)
+         print("Loading robot model from: ", robot_xml_path)
+@@ -403,6 +414,8 @@ class InteractionMeshRetargeter:
+         q_locked_list[:, -7:] = object_poses_augmented
+         q = np.copy(q_locked_list[0])
+         retargeted_motions = [q]
++        # Reset per-frame contact log for this run.
++        self._contact_log = []
+ 
+         tetrahedra = []
+         obj_pts_demo_list = []  # scaled object pts
+@@ -483,6 +496,62 @@ class InteractionMeshRetargeter:
+                     )
+ 
+                 retargeted_motions.append(q)
++
++                # === Capture per-frame robot↔object contacts for downstream contact library. ===
++                # Re-run collision with the converged q so we record the *final* contact set,
++                # not the IK's last SQP-iter intermediate. Mirrors masks_ok in
++                # _prefilter_pairs_with_mj_collision (only robot-object, not robot-ground/object-ground).
++                self.robot_data.qpos[:] = q
++                mujoco.mj_forward(self.robot_model, self.robot_data)
++                mujoco.mj_collision(self.robot_model, self.robot_data)
++                if not hasattr(self, "_geom_names") or len(self._geom_names) != self.robot_model.ngeom:
++                    self._geom_names = [
++                        mujoco.mj_id2name(self.robot_model, mujoco.mjtObj.mjOBJ_GEOM, g) or ""
++                        for g in range(self.robot_model.ngeom)
++                    ]
++                frame_contacts: list[dict] = []
++                for k in range(self.robot_data.ncon):
++                    c = self.robot_data.contact[k]
++                    g1, g2 = int(c.geom1), int(c.geom2)
++                    if g1 < 0 or g2 < 0:
++                        continue
++                    n1 = self._geom_names[g1]
++                    n2 = self._geom_names[g2]
++                    # Keep only robot-object pairs (drop robot-ground and object-ground).
++                    obj_in1 = self.object_name in n1
++                    obj_in2 = self.object_name in n2
++                    grd_in1 = "ground" in n1
++                    grd_in2 = "ground" in n2
++                    if not (obj_in1 or obj_in2):
++                        continue  # not an object contact
++                    if grd_in1 or grd_in2:
++                        continue  # object-ground or robot-ground (we only want object contacts on robot)
++                    # Identify which side is the robot geom (the non-object one).
++                    if obj_in1 and not obj_in2:
++                        robot_geom_id, robot_geom_name = g2, n2
++                        object_geom_name = n1
++                    elif obj_in2 and not obj_in1:
++                        robot_geom_id, robot_geom_name = g1, n1
++                        object_geom_name = n2
++                    else:
++                        continue  # both sides are object (shouldn't happen)
++                    body_id = int(self.robot_model.geom_bodyid[robot_geom_id])
++                    body_name = (
++                        mujoco.mj_id2name(self.robot_model, mujoco.mjtObj.mjOBJ_BODY, body_id) or ""
++                    )
++                    # contact.frame is a flat 9-vec storing the rotation matrix [n; t1; t2] (row-major);
++                    # the first 3 entries are the contact normal in world frame.
++                    frame_contacts.append({
++                        "robot_body_name": body_name,
++                        "robot_body_id": body_id,
++                        "robot_geom_name": robot_geom_name,
++                        "object_geom_name": object_geom_name,
++                        "pos_world": np.asarray(c.pos, dtype=np.float64).copy(),
++                        "normal_world": np.asarray(c.frame[:3], dtype=np.float64).copy(),
++                        "dist": float(c.dist),
++                    })
++                self._contact_log.append(frame_contacts)
++
+                 if self.visualize and self.debug:
+                     self.draw_q(q)
+ 
+@@ -507,12 +576,26 @@ class InteractionMeshRetargeter:
+             robot_kpts_handle_list.clear()
+ 
+         # Save results
++        # contact_log[t] aligns 1:1 with qpos[t] = retargeted_motions[1:] (both produced
++        # inside the same frame loop iteration).
++        # Stored as object-dtype because the per-frame list has variable length (0..K contacts).
++        contact_log_arr = np.array(self._contact_log, dtype=object)
++        if not hasattr(self, "_geom_names"):
++            self._geom_names = [
++                mujoco.mj_id2name(self.robot_model, mujoco.mjtObj.mjOBJ_GEOM, g) or ""
++                for g in range(self.robot_model.ngeom)
++            ]
+         np.savez(
+             dest_res_path,
+             qpos=np.array(retargeted_motions)[1:],
+             human_joints=human_joint_motions,
+             fps=30,
+             cost=cost,
++            # Contact log and scene information for the contact-library extraction (lac_contact):
++            contact_log=contact_log_arr,
++            contact_geom_names=np.array(self._geom_names, dtype=object),
++            object_name=str(self.object_name),
++            robot_model_path=str(self.robot_model_path),
+         )
+         print("Saving results to path:", dest_res_path)
+ 
+@@ -798,6 +881,19 @@ class InteractionMeshRetargeter:
+         for geom_a, geom_b in self._self_collision_geom_pairs:
+             fromto[:] = 0.0
+             dist = mujoco.mj_geomDistance(m, d, geom_a, geom_b, threshold, fromto)
++            # GJK degenerate-return safeguard: at certain configurations MuJoCo
++            # 3.7.0 mj_geomDistance returns exactly 0.0 when GJK fails to converge
++            # on elongated mesh geoms (observed with rubber_hand_palm). The fromto
++            # endpoints are still populated with candidate closest points and
++            # match |dist| in non-buggy frames, so fall back to ||fromto||.
++            # Empirical sweep (14720 probes spanning -5cm penetration to +40cm
++            # separation) shows the bug fires only in the SEPARATION
++            # regime — never observed in penetration. So treating the fallback
++            # as positive is safe; we don't carry a sign-authority dict.
++            if dist == 0.0:
++                seg = float(np.linalg.norm(fromto[3:] - fromto[:3]))
++                if seg > 1e-4:
++                    dist = seg
+             if dist <= threshold:
+                 J_rel = self._compute_jacobian_for_contact_relative(
+                     m.geom(geom_a),
+@@ -1121,6 +1217,13 @@ class InteractionMeshRetargeter:
+ 
+             fromto[:] = 0.0
+             dist = mujoco.mj_geomDistance(m, d, g1, g2, threshold, fromto)
++            # GJK degenerate-return safeguard — see _compute_self_collision_constraints
++            # for the same fix and rationale (MuJoCo 3.7.0 mj_geomDistance returns
++            # exactly 0 when GJK fails to converge on certain elongated meshes).
++            if dist == 0.0:
++                seg = float(np.linalg.norm(fromto[3:] - fromto[:3]))
++                if seg > 1e-4:
++                    dist = seg
+             if dist <= threshold:
+                 J_rel = self._compute_jacobian_for_contact_relative(
+                     m.geom(g1), m.geom(g2), self._geom_names[g1], self._geom_names[g2], fromto, dist

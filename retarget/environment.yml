@@ -1,0 +1,33 @@
+# Environment for retargeting and contact-library construction, with the versions used for the
+# training data of the released policies. holosoma_retargeting, lac_robots, lac_retarget and
+# lac_contact are installed from source afterwards (see README.md).
+name: lac_retarget
+channels:
+  - defaults
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - numpy==2.3.5
+      - scipy==1.17.1
+      - mujoco==3.7.0
+      - trimesh==4.11.5
+      - rtree==1.4.1
+      - mapbox_earcut==2.0.0
+      - manifold3d==3.4.1
+      - coacd==1.0.10
+      - cvxpy==1.8.2
+      - clarabel==0.11.1
+      - osqp==1.1.1
+      - scs==3.2.11
+      - libigl==2.6.2
+      - smplx==0.1.28
+      - torch==2.11.0
+      - joblib==1.5.3
+      - tyro==1.0.13
+      - viser==1.0.26
+      - yourdfpy==0.0.60
+      - robot-descriptions==1.23.0
+      - jinja2==3.1.6
+      - matplotlib==3.10.8
+      - tqdm==4.67.3

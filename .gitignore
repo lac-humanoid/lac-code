@@ -5,3 +5,6 @@ ros2/install/
 ros2/log/
 .pytest_cache/
 *.egg-info/
+training/logs/
+training/scripts/logs/
+training/scripts/videos/

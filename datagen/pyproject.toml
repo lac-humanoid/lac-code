@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lac_datagen"
+version = "0.1.0"
+description = "Data generation for LAC: compliant whole-body responses to external forces and couples"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["numpy", "mujoco", "mink", "daqp", "qpsolvers", "quadprog", "lac_robots"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["lac_datagen*"]

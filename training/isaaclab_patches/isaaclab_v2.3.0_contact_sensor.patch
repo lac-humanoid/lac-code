@@ -1,0 +1,39 @@
+diff --git a/source/isaaclab/isaaclab/sensors/contact_sensor/contact_sensor.py b/source/isaaclab/isaaclab/sensors/contact_sensor/contact_sensor.py
+index aed50d390f..bf27ee6c8a 100644
+--- a/source/isaaclab/isaaclab/sensors/contact_sensor/contact_sensor.py
++++ b/source/isaaclab/isaaclab/sensors/contact_sensor/contact_sensor.py
+@@ -177,7 +177,7 @@ class ContactSensor(SensorBase):
+         """
+         return string_utils.resolve_matching_names(name_keys, self.body_names, preserve_order)
+ 
+-    def compute_first_contact(self, dt: float, abs_tol: float = 1.0e-8) -> torch.Tensor:
++    def compute_first_contact(self, dt: float, abs_tol: float = 1.0e-4) -> torch.Tensor:
+         """Checks if bodies that have established contact within the last :attr:`dt` seconds.
+ 
+         This function checks if the bodies have established contact within the last :attr:`dt` seconds
+@@ -213,7 +213,7 @@ class ContactSensor(SensorBase):
+         less_than_dt_in_contact = self.data.current_contact_time < (dt + abs_tol)
+         return currently_in_contact * less_than_dt_in_contact
+ 
+-    def compute_first_air(self, dt: float, abs_tol: float = 1.0e-8) -> torch.Tensor:
++    def compute_first_air(self, dt: float, abs_tol: float = 1.0e-4) -> torch.Tensor:
+         """Checks if bodies that have broken contact within the last :attr:`dt` seconds.
+ 
+         This function checks if the bodies have broken contact within the last :attr:`dt` seconds
+diff --git a/source/isaaclab/isaaclab/sim/utils.py b/source/isaaclab/isaaclab/sim/utils.py
+index faf49ba3d6..160318f8ae 100644
+--- a/source/isaaclab/isaaclab/sim/utils.py
++++ b/source/isaaclab/isaaclab/sim/utils.py
+@@ -288,7 +288,11 @@ def clone(func: Callable) -> Callable:
+                 sem.GetSemanticDataAttr().Set(semantic_value)
+         # activate rigid body contact sensors
+         if hasattr(cfg, "activate_contact_sensors") and cfg.activate_contact_sensors:
+-            schemas.activate_contact_sensors(prim_paths[0], cfg.activate_contact_sensors)
++            # cfg.activate_contact_sensors is a boolean flag, not a threshold. Passing it on as
++            # the second argument set the contact-report threshold to 1.0 N, so PhysX dropped
++            # all contacts below 1 N. Without it the default threshold 0.0 applies and all
++            # contacts are reported (same fix as Isaac Lab pull request #3498).
++            schemas.activate_contact_sensors(prim_paths[0])
+         # clone asset using cloner API
+         if len(prim_paths) > 1:
+             cloner = Cloner(stage=stage)

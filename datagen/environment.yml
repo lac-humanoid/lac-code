@@ -1,0 +1,23 @@
+# Environment for data generation (lac_datagen), with the versions used for the training data of
+# the released policies. Generated data depends on these versions down to the last bit, see
+# README.md, "Reproducibility".
+#
+#   conda env create -f datagen/environment.yml
+#   conda activate lac_datagen
+#   pip install -e robots/ -e datagen/
+name: lac_datagen
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - numpy==1.26.0
+      - scipy==1.15.3
+      - mujoco==3.4.0
+      - mink==1.0.0
+      - daqp==0.7.2
+      - qpsolvers==4.8.2
+      - osqp==0.6.7.post3
+      - quadprog==0.1.13
+      - pytest

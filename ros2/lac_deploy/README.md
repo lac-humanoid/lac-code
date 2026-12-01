@@ -79,7 +79,7 @@ Run from the repository root:
 
 ```bash
 python tests/smoke.py --robot g1_29dof    # no ROS needed: observation layout, checkpoint load, forward pass
-python tests/relay_check.py               # ROS environment, no simulator: robot type check, forwarding, final command
+python tests/relay_check.py --robot g1_29dof    # ROS environment, no simulator: robot type check, forwarding, final command
 ```
 
 `relay_check.py` uses its own ROS domain (77, `--domain`), so a running simulator is not disturbed.

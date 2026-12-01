@@ -1,0 +1,35 @@
+# Contact-library construction. The defaults reproduce the libraries used for the released
+# models. Pass another file with `--config` to change them.
+
+# Checks of retargeted clips; a failing clip contributes no entries (see lac_contact/health.py).
+[health]
+ik_cost_max = 10.0                # mean IK cost
+robot_object_dist_max = 3.0       # m, mean pelvis-object distance (OMOMO)
+smpl_toe_above_pelvis = true      # reject a toe above the pelvis in the first frame (OMOMO)
+smpl_hip_asymmetry_max = 0.20     # m, left/right hip height difference in the first frame (OMOMO)
+joint_jump_hard_max = 0.5         # rad, any joint, any single frame
+joint_jump = 0.4                  # rad per frame ...
+joint_jump_count_max = 1          # ... allowed this many times
+joint_jump_minor = 0.3            # rad per frame ...
+joint_jump_minor_count_max = 5    # ... allowed this many times
+limit_margin = 0.98               # "at its limit": |q - mid| / half_range above this
+saturation_min_joints = 2         # this many joints at their limits at once ...
+saturation_frames_pct = 5.0       # ... in this share of the frames rejects the clip
+elbow_at_limit_frames_max = 0
+shoulder_yaw_at_limit_frames_max = 0
+joint_limit_tolerance = 1e-3       # rad; out-of-range check, robots with clip_check_reject_out_of_limits
+
+# Self-collision of the reference pose (default legs + entry's upper body).
+[prescreen]
+max_penetration = 0.02            # m
+search_distance = 1.0             # m
+
+# Libraries to build, in this order. Classes: single_hand, single_other, left_right
+# (see lac_contact/select.py); the number is the frame stride within runs of contact frames.
+[libraries.force]
+classes = { single_hand = 5, single_other = 1, left_right = 5 }
+
+[libraries.couple]
+classes = { single_hand = 1, left_right = 1 }
+exclude = ["force"]               # entries already in the force library
+couple_slots_only = true          # every loaded force point must accept couples (robot.couple_slots)
